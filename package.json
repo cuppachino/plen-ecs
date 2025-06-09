@@ -1,0 +1,38 @@
+{
+  "name": "plen-v2",
+  "version": "0.1.0",
+  "description": "",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "start-esm": "node ./dist/index.mjs",
+    "start-cjs": "node ./dist/index.cjs",
+    "test": "vitest"
+  },
+  "keywords": [],
+  "author": "Jacob Bergholtz <cuppachino.dev@gmail.com>",
+  "license": "GPL-3.0",
+  "packageManager": "pnpm@10.4.1",
+  "devDependencies": {
+    "eslint": "^9.28.0",
+    "jsdom": "^26.1.0",
+    "prettier": "^3.5.3",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.2"
+  }
+}
