@@ -1,36 +1,25 @@
-import { Archetype } from "./archetype";
-import {
-  __component_ident,
-  AnyComponent,
-  AnyComponentInstance,
-  Component,
-  ComponentIdent,
-} from "./component";
-import { ComponentStorage } from "./component_storage";
+import { Archetype } from "./storage/archetype";
+import { Component, ComponentConstructor } from "./component";
+import { ComponentStorage } from "./storage/component_storage";
 import { Entity, EntityAllocator } from "./entity";
 
-const __world_ident: unique symbol = Symbol("world_ident");
-
-/**
- * Stores and exposes operations on entities, components, and resources.
- *
- * Each `Entity` has a set of unqiue components, based on their type. Entity
- * components can be created, updated, removed, and queried using a given `World`.
- */
+/** Stores and exposes operations on entities, components, and resources. */
 export class World {
   /** @internal */
-  readonly [__world_ident] = true;
   private entityAllocator = new EntityAllocator();
   private componentStorages = new Map<
-    ComponentIdent,
-    ComponentStorage<AnyComponent>
+    Component["ident"],
+    ComponentStorage<Component>
   >();
-  private archetypes: Archetype[] = [];
+  archetypes = new Map<string, Archetype>();
   private alive = new Set<Entity>();
 
   private updateArchetypes(entity: Entity) {
-    for (const archetype of this.archetypes) {
-      archetype.updateEntity(entity, this.hasComponent.bind(this));
+    for (const archetype of this.archetypes.values()) {
+      const hasComponent = this.hasComponent.bind(this, entity) as (
+        component: ComponentConstructor | string
+      ) => boolean; // cast because bind lost overload info (rip)
+      archetype.updateEntity(entity, hasComponent);
     }
   }
 
@@ -38,15 +27,13 @@ export class World {
    * Spawns a new entity with the specified components.
    * @param components - Map of component type to component data
    */
-  public spawn(...components: AnyComponentInstance[]): Entity {
+  public spawn(...components: Component[]): Entity {
     const entity = this.entityAllocator.create();
     this.alive.add(entity);
 
     // Move component data to respective storages
     for (const component of components) {
-      const storage = this.getOrCreateComponentStorage(
-        component[__component_ident]
-      );
+      const storage = this.getOrCreateComponentStorage(component);
       storage.set(entity, component);
     }
 
@@ -65,12 +52,14 @@ export class World {
     if (!this.alive.has(entity)) {
       return false;
     }
-    // Remove from alive set and all component storages
+    // Remove from alive set
     this.alive.delete(entity);
+    // Remove from all component storages
     for (const storage of this.componentStorages.values()) {
       storage.delete(entity);
     }
-    for (const archetype of this.archetypes) {
+    // Remove from all archetypes
+    for (const archetype of this.archetypes.values()) {
       archetype.delete(entity);
     }
     // Remove from entity allocator so the ID can be reused
@@ -84,7 +73,7 @@ export class World {
    * @param entity - The entity to insert components into
    * @param bundle - The components to insert
    */
-  public insert(entity: Entity, ...bundle: AnyComponent[]) {
+  public insert(entity: Entity, ...bundle: Component[]) {
     if (!this.alive.has(entity)) {
       throw new Error("Entity does not exist in the world");
     }
@@ -97,6 +86,30 @@ export class World {
   }
 
   /**
+   * Remove a bundle of components from an entity.
+   * @param entity - The entity to remove components from
+   * @param bundle - The components to remove
+   */
+  public remove(entity: Entity, ...bundle: ComponentConstructor[]) {
+    if (!this.alive.has(entity)) {
+      console.warn(
+        `Entity ${entity.id} does not exist in the world, cannot remove components`
+      );
+      return;
+    }
+    for (const component of bundle) {
+      const storage = this.componentStorages.get(component.ident);
+      if (storage) {
+        storage.delete(entity);
+      }
+      // Remove from archetypes if the component is used in any
+      for (const archetype of this.archetypes.values()) {
+        archetype.removedComponentFromEntity(entity, component);
+      }
+    }
+  }
+
+  /**
    * Get a component from an entity.
    * @param entity - The entity to get the component from
    * @param component - The component type to retrieve
@@ -104,12 +117,12 @@ export class World {
    */
   getComponent<T>(
     entity: Entity,
-    component: Component<string, T, unknown[]>
+    component: ComponentConstructor
   ): T | undefined {
     if (!this.alive.has(entity)) {
       throw new Error("Entity does not exist in the world");
     }
-    const componentType = component[__component_ident];
+    const componentType = component.ident;
     return this.componentStorages.get(componentType)?.get(entity) as
       | T
       | undefined;
@@ -121,7 +134,7 @@ export class World {
    * @param components - The component types to retrieve
    * @return An array of component data, or undefined if not all components are found.
    */
-  getComponents<T extends [AnyComponent, ...AnyComponent[]]>(
+  getComponents<T extends [ComponentConstructor, ...ComponentConstructor[]]>(
     entity: Entity,
     ...bundle: T
   ): MapComponentsToInstances<T> | undefined {
@@ -132,12 +145,11 @@ export class World {
     // Only return if all components are found
     const results: MapComponentsToInstances<T> = [] as any;
     for (const component of bundle) {
-      const componentType = component[__component_ident];
-      const storage = this.componentStorages.get(componentType);
+      const storage = this.componentStorages.get(component.ident);
       if (!storage) {
         return undefined;
       }
-      const value = storage.get(entity) as AnyComponentInstance | undefined;
+      const value = storage.get(entity) as Component | undefined;
       if (value === undefined) {
         return undefined;
       }
@@ -147,14 +159,17 @@ export class World {
     return results;
   }
 
-  hasComponent(entity: Entity, component: AnyComponent): boolean;
-  hasComponent(entity: Entity, componentIdent: ComponentIdent): boolean;
   hasComponent(
     entity: Entity,
-    component: AnyComponent | ComponentIdent
+    component: Component | ComponentConstructor
+  ): boolean;
+  hasComponent(entity: Entity, componentIdent: string): boolean;
+  hasComponent(
+    entity: Entity,
+    component: Component | ComponentConstructor | string
   ): boolean {
-    if (typeof component === "object") {
-      component = component[__component_ident] as ComponentIdent;
+    if (typeof component !== "string") {
+      component = component.ident;
     }
     const storage = this.componentStorages.get(component);
     if (!storage) {
@@ -163,43 +178,40 @@ export class World {
     return storage.has(entity);
   }
 
-  getOrCreateComponentStorage<T extends AnyComponent>(
+  getOrCreateComponentStorage<T extends Component | ComponentConstructor>(
     component: T
   ): ComponentStorage<T>;
-  getOrCreateComponentStorage<T extends AnyComponent>(
-    componentIdent: ComponentIdent
+  getOrCreateComponentStorage<T extends Component | ComponentConstructor>(
+    componentIdent: T["ident"]
   ): ComponentStorage<T>;
-  getOrCreateComponentStorage<T extends AnyComponent>(
-    component: ComponentIdent | T
+  getOrCreateComponentStorage<T extends Component | ComponentConstructor>(
+    component: T | T["ident"]
   ): ComponentStorage<T> {
-    let componentIdent: ComponentIdent;
-    if (typeof component === "object") {
-      componentIdent = component[__component_ident] as ComponentIdent;
-    } else {
-      componentIdent = component as ComponentIdent;
+    if (typeof component !== "string") {
+      component = component.ident;
     }
 
-    let storage = this.componentStorages.get(componentIdent) as
+    let storage = this.componentStorages.get(component) as
       | ComponentStorage<T>
       | undefined;
     if (!storage) {
-      storage = new ComponentStorage<T>(componentIdent);
-      this.componentStorages.set(componentIdent, storage);
+      storage = new ComponentStorage<T>(component);
+      this.componentStorages.set(component, storage);
     }
 
     return storage;
   }
 }
 
-type MapComponentToInstance<T extends AnyComponent | typeof Entity> =
-  T extends AnyComponent
-    ? ReturnType<T["create"]>
+type MapComponentToInstance<T extends ComponentConstructor | typeof Entity> =
+  T extends ComponentConstructor
+    ? InstanceType<T>
     : T extends typeof Entity
       ? Entity
       : never;
 
 type MapComponentsToInstances<
-  T extends readonly (AnyComponent | typeof Entity)[],
+  T extends readonly (ComponentConstructor | typeof Entity)[],
 > = {
   [I in keyof T]: MapComponentToInstance<T[I]>;
 };

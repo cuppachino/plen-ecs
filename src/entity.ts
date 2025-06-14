@@ -1,3 +1,5 @@
+import type { Display } from "./serialize";
+
 const __entity_ident = Symbol("entity_ident");
 
 /**
@@ -22,7 +24,7 @@ const __entity_ident = Symbol("entity_ident");
  *
  * @public
  */
-export class Entity {
+export class Entity implements Display {
   /** @internal */
   [__entity_ident] = true;
 
@@ -40,6 +42,14 @@ export class Entity {
     /** The generation number used to detect stale entity references */
     public generation: number
   ) {}
+
+  static serialize(): string {
+    return `Entity`;
+  }
+
+  serialize(): string {
+    return `Entity@${this.id}v${this.generation}`;
+  }
 }
 
 /**
@@ -136,10 +146,6 @@ export class EntityAllocator {
     }
   }
 }
-
-export const displayEntity = (entity: Entity) => {
-  return `@${entity.id}v${entity.generation}`;
-};
 
 export const isEntity = (value: any): value is Entity => {
   return (
